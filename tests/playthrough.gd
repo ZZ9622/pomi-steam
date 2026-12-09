@@ -1,143 +1,132 @@
 extends SceneTree
-
-const DT := 1.0 / 60.0
-const STATION := preload("res://main.tscn")
-
 var game
-var failures := 0
+var failures: Array[String] = []
+var checks := 0
 
 func _initialize() -> void:
-	call_deferred("_run")
+	call_deferred("run")
 
-func _run() -> void:
-	game = STATION.instantiate()
-	root.add_child(game)
-	game.set_physics_process(false)
-	game.set_process(false)
-	_test_ladder()
-	_test_transfer()
-	_test_carriage()
-	game.reset_route(true)
-	check(game.checkpoint and game.first_open and not game.second_open and not game.finished,
-		"Checkpoint restores the transfer without closing the first passage")
-	game.reset_route(false)
-	check(not game.checkpoint and not game.first_open and game.cat_pose == game.CatPose.GROUND, "Restart restores the opening")
-	print("Pomi playthrough: %d failures." % failures)
-	quit(1 if failures else 0)
+func check(condition: bool, message: String) -> void:
+	checks += 1
+	if not condition:
+		failures.append(message)
+		push_error(message)
 
-func _test_ladder() -> void:
-	advance(80, 1)
-	check(game.human.x < 500, "Raised ladder blocks the technician")
-	advance(35, -1)
-	tap(false, false, true)
-	walk_to(455)
-	tap(true)
-	check(game.cat_pose == game.CatPose.GRIP, "Pomi can grab the vine")
-	advance(101, 0, -1)
-	check(game.grip >= 0.95, "Pomi reaches the marked vine tip")
-	tap(false, false, true)
-	var raised: Vector2 = game.cat
-	tap(true)
-	advance(26)
-	check(game.cat.y > raised.y and game.cat.distance_to(game.bridge_point(game.grip)) < 0.01,
-		"Uncontrolled Pomi follows the same rotating pivot")
-	game.sample_presentation(0.0, DT)
-	var initial: Vector2 = game.visual_cat
-	game.sample_presentation(0.5, DT)
-	var middle: Vector2 = game.visual_cat
-	game.sample_presentation(1.0, DT)
-	check(initial.distance_to(middle) > 0.01 and middle.distance_to(game.visual_cat) > 0.01,
-		"Presentation samples distinct positions between physics ticks")
-	check(middle.distance_to(game.bridge_point(game.grip, lerpf(game.previous_angle, game.angle, 0.5))) < 0.01,
-		"Interpolated Pomi remains pinned to the interpolated vine")
-	advance(105)
-	check(game.bridge_docked(), "Ladder completes its motion")
-	check("jump" in game.objective(), "Pomi still gets a jump prompt while hanging at the landing")
-	tap(false, false, true)
-	tap(false, true)
-	advance(75)
-	check(game.cat.x > game.RIGHT_LIP and game.cat_pose == game.CatPose.GROUND, "Pomi jumps onto the far landing")
-	walk_to(1384)
-	tap(true)
-	check(game.first_open and not game.finished, "Pomi releases the gate without ending the route")
+func finish_dialogue() -> void:
+	var safety := 0
+	while game.mode == "dialogue" and safety < 30:
+		game.advance_dialogue()
+		safety += 1
 
-func _test_transfer() -> void:
-	var start_x: float = game.cat.x
-	var last_x := start_x
-	var max_step := 0.0
-	for frame in 340:
-		game.step(DT, 1, 0, false, false, false)
-		max_step = maxf(max_step, game.cat.x - last_x)
-		last_x = game.cat.x
-		if last_x >= game.SECOND_X + 445:
+func visit(id: String) -> void:
+	var found := false
+	for target: Dictionary in game.targets():
+		if target.id == id:
+			found = true
+			game.role = int(target.role)
+			var start: float = game.human_x if game.role == 0 else game.cat_x
+			var distance: float = float(target.x) - start
+			game.move_actor(absf(distance) / (235.0 if game.role == 0 else 270.0),signf(distance))
+			var nearest: Dictionary = game.nearest_target()
+			check(not nearest.is_empty() and nearest.get("id","") == id,"目标应能由正确角色实际走到："+id)
+			if not nearest.is_empty(): game.interact(str(nearest.id))
+			finish_dialogue()
 			break
-	check(game.cat.x > game.SECOND_X + 416 and max_step <= game.CAT_SPEED * DT + 0.001,
-		"Pomi walks into the next area without a teleport or room reset")
-	check(absf(game.cat.y - game.LEFT_FLOOR) < 0.01 and not game.checkpoint,
-		"The ramp reaches the second platform and checkpoint waits for both")
-	tap(false, false, true)
-	walk_to(game.SECOND_X + 335)
-	check(game.checkpoint and game.first_open and not game.finished, "The technician joins Pomi on the same continuous route")
-	for frame in 90:
-		game.sample_presentation(1.0, DT)
-	var first_view: Node2D = game.views[0].get_child(0)
-	var second_view: Node2D = game.views[1].get_child(0)
-	first_view._process(0.0)
-	second_view._process(0.0)
-	check(game.camera_x > 1000 and is_equal_approx(first_view.world.position.x, second_view.world.position.x),
-		"Both views have one shared scrolling camera position")
+	check(found,"目标存在："+id)
 
-func _test_carriage() -> void:
-	tap(true)
-	check(game.shutter_stop == 0, "Empty carriage stays at the boarding platform")
-	tap(false, false, true)
-	tap(false, true)
-	advance(68)
-	check(game.cat_pose == game.CatPose.RIDE, "Pomi jumps onto the carriage from the transfer route")
-	tap(false, false, true)
-	tap(true)
-	advance(85)
-	check(game.at_center_dock(), "Carriage stops at the center dock")
-	check(game.cat_pose == game.CatPose.RIDE and absf(game.cat.x - game.SECOND_X - game.shutter_x) < 70,
-		"Carriage moves Pomi while controlling the technician")
-	tap(true)
-	check(game.shutter_stop == 1, "The technician cannot run the locked far track")
-	tap(false, false, true)
-	tap(true)
-	check(game.track_released, "Pomi can release the center track lock from the carriage")
-	tap(false, false, true)
-	tap(true)
-	advance(95)
-	tap(false, false, true)
-	tap(false, true)
-	advance(70)
-	check(game.cat.x > game.SECOND_X + game.RIGHT_LIP and game.cat_pose == game.CatPose.GROUND,
-		"Pomi reaches the far exit after riding the carriage")
-	walk_to(game.SECOND_X + 1384)
-	tap(true)
-	check(game.second_open, "Far latch unfolds the technician bridge")
-	walk_to(game.SECOND_X + 1450)
-	tap(false, false, true)
-	walk_to(game.SECOND_X + 1490)
-	check(game.finished, "Both can take the same exit at the end of one route")
+func tap(action: String) -> void:
+	Input.action_press(action)
+	await process_frame
+	await process_frame
+	Input.action_release(action)
+	await process_frame
 
-func advance(frames: int, horizontal := 0.0, vertical := 0.0) -> void:
-	for frame in frames:
-		game.step(DT, horizontal, vertical, false, false, false)
-
-func walk_to(x: float) -> void:
-	for frame in 750:
-		var actor_x: float = game.human.x if game.role == game.Role.HUMAN else game.cat.x
-		if absf(actor_x - x) <= 4.0 or game.finished:
-			return
-		advance(1, signf(x - actor_x))
-
-func tap(use := false, jump := false, swap := false) -> void:
-	game.step(DT, 0.0, 0.0, use, jump, swap)
-
-func check(condition: bool, description: String) -> void:
-	if condition:
-		print("PASS: " + description)
-	else:
-		failures += 1
-		printerr("FAIL: " + description)
+func run() -> void:
+	game = load("res://main.tscn").instantiate()
+	game.persistence_enabled = false
+	root.add_child(game)
+	await process_frame
+	check(game.mode == "menu","启动进入主菜单")
+	game.mode = "play"
+	await tap("swap")
+	check(game.role == 0,"连接前 Tab 不能切换")
+	game.flags.mirror = true
+	await tap("swap")
+	check(game.role == 1,"连接后 Tab 切换猫")
+	await tap("jump")
+	await physics_frame
+	check(game.jump_height > 0,"Space 触发猫跳跃")
+	await tap("pause")
+	check(game.mode == "pause","Esc 暂停")
+	await tap("pause")
+	check(game.mode == "play","Esc 恢复")
+	await tap("journal")
+	check(game.mode == "journal","J 打开调查册")
+	await tap("journal")
+	check(game.mode == "play","J 返回探索")
+	game.begin_chapter(1)
+	check(game.mode == "card","第一章进入动画")
+	game.intro()
+	check(str(game.dialogue[0][0]).contains("失踪"),"开场明确姐姐已经失踪")
+	check(game.collected[0].title == "姐姐的调查笔记","玩家开局持有调查笔记")
+	finish_dialogue()
+	game.interact("terminal")
+	check(game.mode == "play" and not game.flags.get("lamp",false),"不能跳过救援直接结束第一章")
+	game.role = 1
+	game.move_actor(10,1)
+	check(game.cat_x == 480,"柜子挡住猫的通风道入口")
+	game.role = 0
+	game.move_actor(10,1)
+	check(game.human_x == 1200,"关闭的门阻挡人")
+	visit("mirror")
+	visit("cabinet")
+	visit("kitten")
+	visit("latch")
+	check(not game.flags.get("gate",false),"没有摇柄就不能开门闩")
+	visit("crank")
+	visit("latch")
+	check(game.flags.get("gate",false),"两角色合作打开门")
+	visit("cup_collect")
+	visit("lamp")
+	check(game.collected.size() == 3,"调查笔记、可选纸杯和维修灯进入调查册")
+	visit("terminal")
+	check(game.chapter == 2 and game.mode == "card","第一章剧情过渡到第二章")
+	game.intro()
+	finish_dialogue()
+	check(game.section == "station","第二章继续调查内侧站台")
+	visit("power")
+	check(not game.flags.get("mirror",false),"必须先发现两种脚印")
+	visit("prints")
+	visit("reflection")
+	visit("power")
+	check(game.flags.get("mirror",false),"第二章恢复镜面连接")
+	visit("latch2")
+	visit("lamp2")
+	visit("glove")
+	visit("note")
+	check(game.mode == "ending" and game.flags.get("complete",false),"第二章结尾完整可达")
+	check(game.collected.size() == 3,"笔记、维修灯补丁、手套均进入调查册")
+	game.collect("姐姐的调查笔记","重复")
+	check(game.collected.size() == 3,"调查册不产生重复条目")
+	# Check serialization and resume without touching the player's real save.
+	game.saved_data = {"version":2,"chapter":2,"section":"station","role":1,"human":1940,"cat":2180,"flags":{"mirror":true,"gate2":true},"collected":game.collected.duplicate(),"unlocked":2}
+	game.continue_game()
+	check(game.mode == "play" and game.role == 1 and game.flags.get("gate2",false),"恢复角色、地点和机关状态")
+	# Write/read an isolated checkpoint to verify disk serialization as well.
+	game.save_path = "/private/tmp/pomi-test-checkpoint.json"
+	game.persistence_enabled = true
+	game.save_checkpoint()
+	check(FileAccess.file_exists(game.save_path),"自动存档写入磁盘")
+	game.saved_data = {}
+	game._read_save()
+	game.flags = {}
+	game.continue_game()
+	check(game.role == 1 and game.flags.get("gate2",false) and game.collected.size() == 3,"从磁盘存档恢复游戏")
+	DirAccess.remove_absolute(game.save_path)
+	game.persistence_enabled = false
+	game.effects.stop()
+	game.queue_free()
+	game = null
+	await create_timer(0.25).timeout
+	print("POMI PLAYTHROUGH: %d checks, %d failures" % [checks,failures.size()])
+	quit(0 if failures.is_empty() else 1)
